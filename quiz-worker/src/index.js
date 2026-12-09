@@ -45,7 +45,7 @@ export class QuizRoom {
     if (u.pathname === '/init') {
       if (await this.load()) return new Response('exists', { status: 409 });
       const c = await req.json();
-      this.s = { cfg: { title: String(c.title).slice(0, 120), names: c.names !== false, tiers: c.tiers || 'tier', qs: c.qs.map((q) => ({ t: String(q.t).slice(0, 500), o: q.o.slice(0, 6).map((x) => String(x).slice(0, 200)), a: +q.a, e: String(q.e || '').slice(0, 500), d: Math.min(120, Math.max(5, +q.d || 30)) })) }, ph: 'lobby', i: -1, t0: 0, P: {}, A: {} };
+      this.s = { cfg: { title: String(c.title).slice(0, 120), names: c.names !== false, lateJoin: c.lateJoin !== false, tiers: c.tiers || 'tier', qs: c.qs.map((q) => ({ t: String(q.t).slice(0, 500), o: q.o.slice(0, 6).map((x) => String(x).slice(0, 200)), a: +q.a, e: String(q.e || '').slice(0, 500), d: Math.min(120, Math.max(5, +q.d || 30)) })) }, ph: 'lobby', i: -1, t0: 0, P: {}, A: {} };
       await this.save(); return new Response('ok');
     }
     if (!(await this.load())) return new Response('no such quiz', { status: 404 });
@@ -77,7 +77,7 @@ export class QuizRoom {
     const names = (ids) => ids.map((id, k) => ({ r: k + 1, name: s.cfg.names || a.role === 'host' ? s.P[id].name : 'Player ' + id, sc: s.P[id].sc, c: s.P[id].c, w: s.P[id].w, avg: s.P[id].c + s.P[id].w ? +(s.P[id].ms / (s.P[id].c + s.P[id].w) / 1000).toFixed(1) : 0 }));
     if (s.ph === 'lb' || s.ph === 'end') v.board = names(this.rank().slice(0, 10));
     if (a.role === 'host') {
-      v.answered = Object.keys(s.A).filter((k) => k.startsWith(s.i + ':')).length; v.pin = true;
+      v.answered = Object.keys(s.A).filter((k) => k.startsWith(s.i + ':')).length; v.pin = true; v.namesOn = s.cfg.names;
       if (rev) v.rows = Object.entries(s.P).map(([id, p]) => { const x = s.A[s.i + ':' + id]; return { name: p.name, mobile: p.m.slice(0, 3) + '•••••' + p.m.slice(-2), o: x?.o ?? null, ok: x?.ok ?? null, ms: x?.ms ?? null, pts: x?.pts ?? 0 }; });
     } else if (a.pid && s.P[a.pid]) {
       const p = s.P[a.pid], x = s.A[s.i + ':' + a.pid];

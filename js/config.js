@@ -12,8 +12,8 @@ export const CONFIG = {
   SUPABASE_URL: 'https://iukszlozdtvgrrstgshz.supabase.co',
   SUPABASE_ANON_KEY: 'sb_publishable_PqweS7i57A8gPcntxsOzEQ_q26Uh3Tk',
 
-  // Live Quiz Worker address (after `wrangler deploy`), e.g. https://aca-quiz.YOURNAME.workers.dev
-  QUIZ_API: 'https://aca-quiz.YOUR-NAME.workers.dev',
+  // Live Quiz API base URL (leave empty to use the built-in server on the same domain)
+  QUIZ_API: '',
 
   // Your website address (used for sharing links / sitemap)
   SITE_URL: 'https://www.your-domain.com',
