@@ -1,6 +1,6 @@
 // Admin → Live Quiz: Automated Question Bank generator + visual custom builder + live host controls.
 import { adminInit, must, toast, copyText, $, $$, esc, icon, friendly } from '../admin.js';
-import { connect, hostHtml, quizCreateUrl, quizRoomsUrl, L } from '../quiz/view.js';
+import { connect, hostHtml, createQuizRoom, quizRoomsUrl, L } from '../quiz/view.js?v=1.0.2';
 
 const { sb, content } = await adminInit('quiz', 'Live Quiz');
 const token = async () => (await sb.auth.getSession()).data.session?.access_token || '';
@@ -15,6 +15,7 @@ let conn = null;
 let v = null;
 let at = 0;
 let pin = '';
+let isRtMode = false;
 let lastPhase = '';
 
 const PHASE_LABEL = {
@@ -226,22 +227,9 @@ function buildCustomPayload() {
 }
 
 async function launchQuiz(payload) {
-  const r = await fetch(quizCreateUrl(), {
-    method: 'POST',
-    headers: {
-      Authorization: 'Bearer ' + (await token()),
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(payload),
-  });
-  const txt = await r.text();
-  let j = {};
-  try { j = JSON.parse(txt); } catch { /* ignore */ }
-  if (!r.ok || !j.pin) {
-    throw new Error(j.error === 'forbidden' ? 'Admin authorization failed. Please re-login.' : (j.error || `Server error (${r.status})`));
-  }
-  toast(`Live Quiz তৈরি হয়েছে — PIN: ${j.pin}`);
-  await run(j.pin);
+  const { pin: newPin, mode } = await createQuizRoom(payload, await token());
+  toast(`Live Quiz তৈরি হয়েছে — PIN: ${newPin}`);
+  await run(newPin, mode === 'rt' ? payload : null);
 }
 
 function renderSetup() {
@@ -372,10 +360,13 @@ function renderSetup() {
       </div>
 
       <div class="panel">
-        <div class="panel-body" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-          <span class="small muted">আগের চলমান কুইজ খুলতে চাইলে PIN দিন:</span>
-          <input class="input" id="pinIn" placeholder="6-digit PIN" maxlength="6" style="width:150px">
-          <button type="button" class="btn btn-ghost btn-sm" id="rs">Open Existing</button>
+        <div class="panel-body" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+            <span class="small muted">আগের চলমান কুইজ খুলতে চাইলে PIN দিন:</span>
+            <input class="input" id="pinIn" placeholder="6-digit PIN" maxlength="6" style="width:150px">
+            <button type="button" class="btn btn-ghost btn-sm" id="rs">Open Existing</button>
+          </div>
+          <button type="button" class="btn btn-light btn-sm" id="btn-dl-zip">${icon('download')} Download GitHub Update (.zip)</button>
         </div>
       </div>
     </div>
@@ -452,14 +443,15 @@ const download = (rows) => {
   a.click();
 };
 
-const run = async (p) => {
+const run = async (p, rtCfg = null) => {
   conn?.close();
   pin = p;
+  isRtMode = Boolean(rtCfg);
   v = null;
   lastPhase = '';
   $('#setup').hidden = true;
   $('#live').hidden = false;
-  const joinUrl = `${location.origin}/quiz/?pin=${p}`;
+  const joinUrl = `${location.origin}/quiz/?pin=${p}${isRtMode ? '&rt=1' : ''}`;
   $('#bar').innerHTML = `
     <span class="badge" style="font-size:1rem">PIN: <b>${esc(p)}</b></span>
     <code style="font-size:.86rem">${esc(joinUrl)}</code>
@@ -468,23 +460,29 @@ const run = async (p) => {
   `;
   $('.qz-ctl').innerHTML = '<span class="muted small">Connecting…</span>';
 
-  conn = connect(p, 'host', await token(), (m) => {
-    if (m.conn === false && m.handshakeFailed) {
-      toast('এই PIN-এর কুইজ পাওয়া যায়নি বা সেশন শেষ হয়েছে।', 'error');
-      conn = null;
-      $('#live').hidden = true;
-      $('#setup').hidden = false;
-      refreshActiveRooms();
-      return;
-    }
-    if (m.export) return download(m.export);
-    if (m.ph) {
-      v = m;
-      v.pinText = p;
-      at = performance.now();
-    }
-    draw();
-  });
+  conn = connect(
+    p,
+    'host',
+    await token(),
+    (m) => {
+      if (m.conn === false && m.handshakeFailed) {
+        toast('এই PIN-এর কুইজ পাওয়া যায়নি বা সেশন শেষ হয়েছে।', 'error');
+        conn = null;
+        $('#live').hidden = true;
+        $('#setup').hidden = false;
+        refreshActiveRooms();
+        return;
+      }
+      if (m.export) return download(m.export);
+      if (m.ph) {
+        v = m;
+        v.pinText = p;
+        at = performance.now();
+      }
+      draw();
+    },
+    rtCfg ? { rtCfg } : {}
+  );
 };
 
 // Event delegation for setup & live screen
@@ -636,8 +634,28 @@ content.addEventListener('click', async (e) => {
     return run(p);
   }
 
+  if (b.id === 'btn-dl-zip') {
+    b.disabled = true;
+    try {
+      const r = await fetch('/api/quiz/export-zip', { headers: { Authorization: 'Bearer ' + (await token()) } });
+      if (!r.ok) throw new Error('Download failed (' + r.status + ')');
+      const blob = await r.blob();
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'aca-live-quiz-update.zip';
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+      toast('ZIP ডাউনলোড শুরু হয়েছে!');
+    } catch (err) {
+      toast(friendly(err), 'error');
+    } finally {
+      if (document.body.contains(b)) b.disabled = false;
+    }
+    return;
+  }
+
   if (b.id === 'copy-join') {
-    return copyText(`${location.origin}/quiz/?pin=${pin}`, 'Join link copied!');
+    return copyText(`${location.origin}/quiz/?pin=${pin}${isRtMode ? '&rt=1' : ''}`, 'Join link copied!');
   }
 
   if (b.id === 'back-setup') {

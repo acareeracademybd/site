@@ -1,7 +1,8 @@
 // Participant page (/quiz): join with PIN, name, mobile → play on phone.
-import { connect, L, esc, secs } from './view.js';
+import { connect, L, esc, secs } from './view.js?v=1.0.2';
 const root = document.getElementById('qz');
 const qs = new URLSearchParams(location.search);
+const forceRt = qs.get('rt') === '1';
 let pin = qs.get('pin') || '', conn = null, v = null, at = 0, err = '';
 const KEY = 'aca-quiz-';
 
@@ -80,7 +81,7 @@ function start(p, joinMsg) {
       at = performance.now();
     }
     draw();
-  });
+  }, { forceRt });
 }
 
 root.addEventListener('click', (e) => {
