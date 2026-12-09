@@ -1,5 +1,5 @@
 // Participant page (/quiz): join with PIN, name, mobile → play on phone.
-import { connect, L, esc, secs } from './view.js?v=1.0.3';
+import { connect, L, esc, secs } from './view.js?v=1.0.4';
 const root = document.getElementById('qz');
 const qs = new URLSearchParams(location.search);
 const forceRt = qs.get('rt') === '1';

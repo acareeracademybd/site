@@ -117,7 +117,7 @@ class QuizRoom {
     }
     if (rev) v.stats = this.stats();
 
-    const rankedIds = this.rank();
+    const rankedIds = rev ? this.rank() : [];
     const names = (ids) =>
       ids.map((id, k) => {
         const prev = this.prevRanks[id];
@@ -199,6 +199,12 @@ class QuizRoom {
       } catch {
         /* ignore closed socket */
       }
+    }
+  }
+
+  pushHosts() {
+    for (const client of this.clients) {
+      if (client.role === 'host') this.sendTo(client, this.view(client));
     }
   }
 
@@ -311,8 +317,8 @@ class QuizRoom {
         const tok = crypto.randomUUID();
         this.P[id] = { name, m: mob, tok, sc: 0, c: 0, w: 0, ms: 0 };
         client.pid = id;
-        this.sendTo(client, { token: tok });
-        return this.push();
+        this.sendTo(client, { token: tok, ...this.view(client) });
+        return this.pushHosts();
       }
 
       if (m.t === 'resume') {
@@ -489,6 +495,7 @@ const EXPORT_FILES = [
   'css/quiz.css',
   'js/config.js',
   'quiz-worker/src/index.js',
+  'quiz-worker/wrangler.toml',
   'server.js',
   'package.json',
 ];

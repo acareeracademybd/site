@@ -105,7 +105,7 @@ function rtPublicView(s, forHost = false) {
   }
   if (rev) v.stats = rtStats(s);
 
-  const rankedIds = rtRank(s);
+  const rankedIds = rev ? rtRank(s) : [];
   if (s.ph === 'end' || (forHost && (s.ph === 'res' || s.ph === 'lb'))) {
     v.board = rankedIds.slice(0, forHost ? 25 : 10).map((id, k) => {
       const prev = s.prevRanks?.[id];
@@ -184,9 +184,12 @@ function connectRealtimeHost(pin, cfg, onMsg) {
   let dead = false;
   const s = { cfg, ph: 'lobby', i: -1, t0: 0, P: {}, A: {}, prevRanks: {}, timer: null };
 
+  let lobbyBroadcastTimer = null;
   const pushAll = () => {
+    clearTimeout(lobbyBroadcastTimer);
+    lobbyBroadcastTimer = null;
     const pub = rtPublicView(s, false);
-    const rankedIds = rtRank(s);
+    const rankedIds = (s.ph === 'res' || s.ph === 'lb' || s.ph === 'end') ? rtRank(s) : [];
     const meByCid = {};
     for (const [id, p] of Object.entries(s.P)) {
       if (p.cid) meByCid[p.cid] = rtPlayerMe(s, id, rankedIds);
@@ -241,14 +244,20 @@ function connectRealtimeHost(pin, cfg, onMsg) {
           const id = String(Object.keys(s.P).length + 1);
           const tok = crypto.randomUUID();
           s.P[id] = { name, m: mob, tok, cid, sc: 0, c: 0, w: 0, ms: 0 };
+          const joinedView = rtPublicView(s, false);
           ch.send({ type: 'broadcast', event: 'p_tok_' + cid, payload: { token: tok } });
-          return pushAll();
+          ch.send({ type: 'broadcast', event: 'p_state_' + cid, payload: { ...joinedView, me: rtPlayerMe(s, id, []) } });
+          onMsg(rtPublicView(s, true));
+          if (!lobbyBroadcastTimer) {
+            lobbyBroadcastTimer = setTimeout(() => { if (!dead && s.ph === 'lobby') pushAll(); }, 1500);
+          }
+          return;
         }
         if (m.t === 'resume') {
           const id = Object.keys(s.P).find((k) => s.P[k].tok === m.token);
           if (!id) return ch.send({ type: 'broadcast', event: 'p_err_' + cid, payload: { err: 'bad_token' } });
           s.P[id].cid = cid;
-          const rankedIds = rtRank(s);
+          const rankedIds = (s.ph === 'res' || s.ph === 'lb' || s.ph === 'end') ? rtRank(s) : [];
           ch.send({ type: 'broadcast', event: 'p_state_' + cid, payload: { ...rtPublicView(s, false), me: rtPlayerMe(s, id, rankedIds) } });
           return;
         }
@@ -268,7 +277,7 @@ function connectRealtimeHost(pin, cfg, onMsg) {
           if (ok) p.c++;
           else p.w++;
           p.ms += ms;
-          const rankedIds = rtRank(s);
+          const rankedIds = [];
           ch.send({ type: 'broadcast', event: 'p_state_' + cid, payload: { ...rtPublicView(s, false), me: rtPlayerMe(s, id, rankedIds) } });
           onMsg(rtPublicView(s, true));
         }
@@ -314,6 +323,7 @@ function connectRealtimeHost(pin, cfg, onMsg) {
     close: () => {
       dead = true;
       clearTimeout(s.timer);
+      clearTimeout(lobbyBroadcastTimer);
       if (sb && ch) sb.removeChannel(ch);
     },
   };

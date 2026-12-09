@@ -1,6 +1,6 @@
 // Admin → Live Quiz: Saved Custom Sets (max 20 Qs) + Live Host Controls (QR, Auto-Answer+Leaderboard, Top-3 Celebration) + Persistent Exam Records.
 import { adminInit, toast, copyText, $, $$, esc, icon, friendly, fmtDate, openInfo } from '../admin.js';
-import { connect, hostHtml, createQuizRoom, quizRoomsUrl, L } from '../quiz/view.js?v=1.0.3';
+import { connect, hostHtml, createQuizRoom, quizRoomsUrl, L } from '../quiz/view.js?v=1.0.4';
 
 const { sb, content } = await adminInit('quiz', 'Live Quiz');
 const token = async () => (await sb.auth.getSession()).data.session?.access_token || '';
@@ -602,8 +602,26 @@ const downloadCsv = (rows, filename) => {
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 };
 
+let drawTimer = null;
+const scheduleDraw = () => {
+  if (!v) return;
+  if (v.ph !== lastPhase) {
+    clearTimeout(drawTimer);
+    drawTimer = null;
+    return draw();
+  }
+  if (!drawTimer) {
+    drawTimer = setTimeout(() => {
+      drawTimer = null;
+      draw();
+    }, 250);
+  }
+};
+
 const run = async (p, rtCfg = null) => {
   conn?.close();
+  clearTimeout(drawTimer);
+  drawTimer = null;
   pin = p;
   isRtMode = Boolean(rtCfg);
   v = null;
@@ -639,6 +657,7 @@ const run = async (p, rtCfg = null) => {
         v.pinText = p;
         v.joinUrl = joinUrl;
         at = performance.now();
+        return scheduleDraw();
       }
       draw();
     },
