@@ -35,7 +35,9 @@ content.addEventListener('click', async (e) => {
   if (e.target.id === 'mk') {
     try {
       const r = await fetch(CONFIG.QUIZ_API + '/api/create', { method: 'POST', headers: { authorization: 'Bearer ' + (await token()), 'content-type': 'application/json' }, body: JSON.stringify(parse($('#cfg').value)) });
-      const j = await r.json(); if (!r.ok) throw new Error(j.error); run(j.pin);
+      const txt = await r.text(); let j = {}; try { j = JSON.parse(txt); } catch { /* not JSON */ }
+      if (!r.ok || !j.pin) throw new Error(j.error || `server replied ${r.status} from ${new URL(CONFIG.QUIZ_API).host} — QUIZ_API in js/config.js is probably wrong or the Worker is not deployed`);
+      run(j.pin);
     } catch (x) { toast('Could not create quiz: ' + x.message); }
   }
 });
