@@ -20,6 +20,7 @@ const NAV = [
   ['messages', '/admin/messages', 'mail', 'Messages'],
   'sep',
   ['exams', '/admin/exams', 'award', 'Exams'],
+  ['quiz', '/admin/quiz', 'award', 'Live Quiz'],
   ['exam-questions', '/admin/exam-questions', 'list', 'Question Bank'],
   ['exam-results', '/admin/exam-results', 'trend', 'Exam Results'],
   ['certificates', '/admin/certificates', 'award', 'Certificates'],
