@@ -16,7 +16,7 @@ export default {
       const token = (req.headers.get('authorization') || '').slice(7);
       if (!(await isAdmin(env, token))) return J({ error: 'forbidden' }, 403, h);
       const cfg = await req.json();
-      if (!cfg?.title || !Array.isArray(cfg.qs) || !cfg.qs.length || cfg.qs.length > 500) return J({ error: 'bad_quiz' }, 400, h);
+      if (!cfg?.title || !Array.isArray(cfg.qs) || !cfg.qs.length || cfg.qs.length > 20) return J({ error: 'bad_quiz' }, 400, h);
       for (let n = 0; n < 5; n++) {
         const pin = String(100000 + Math.floor(Math.random() * 900000));
         const r = await env.ROOM.get(env.ROOM.idFromName(pin)).fetch('https://room/init', { method: 'POST', body: JSON.stringify(cfg) });
@@ -45,7 +45,7 @@ export class QuizRoom {
     if (u.pathname === '/init') {
       if (await this.load()) return new Response('exists', { status: 409 });
       const c = await req.json();
-      this.s = { cfg: { title: String(c.title).slice(0, 120), names: c.names !== false, lateJoin: c.lateJoin !== false, tiers: c.tiers || 'tier', qs: c.qs.map((q) => ({ t: String(q.t).slice(0, 500), o: q.o.slice(0, 6).map((x) => String(x).slice(0, 200)), a: +q.a, e: String(q.e || '').slice(0, 500), d: Math.min(120, Math.max(5, +q.d || 30)) })) }, ph: 'lobby', i: -1, t0: 0, P: {}, A: {} };
+      this.s = { cfg: { title: String(c.title).slice(0, 120), names: c.names !== false, lateJoin: c.lateJoin !== false, tiers: c.tiers || 'tier', qs: c.qs.slice(0, 20).map((q) => ({ t: String(q.t).slice(0, 500), o: q.o.slice(0, 6).map((x) => String(x).slice(0, 200)), a: +q.a, e: String(q.e || '').slice(0, 500), d: Math.min(120, Math.max(5, +q.d || 30)) })) }, ph: 'lobby', i: -1, t0: 0, P: {}, A: {}, prevRanks: {} };
       await this.save(); return new Response('ok');
     }
     if (!(await this.load())) return new Response('no such quiz', { status: 404 });
@@ -74,14 +74,26 @@ export class QuizRoom {
     if (q && s.ph !== 'lobby') { v.q = { t: q.t, o: q.o, d: q.d }; v.left = s.ph === 'q' ? this.left() : 0; }
     if (q && rev) { v.q.a = q.a; v.q.e = q.e; }
     if (rev) v.stats = this.stats();
-    const names = (ids) => ids.map((id, k) => ({ r: k + 1, name: s.cfg.names || a.role === 'host' ? s.P[id].name : 'Player ' + id, sc: s.P[id].sc, c: s.P[id].c, w: s.P[id].w, avg: s.P[id].c + s.P[id].w ? +(s.P[id].ms / (s.P[id].c + s.P[id].w) / 1000).toFixed(1) : 0 }));
-    if (s.ph === 'lb' || s.ph === 'end') v.board = names(this.rank().slice(0, 10));
+    const rankedIds = this.rank();
+    const names = (ids) => ids.map((id, k) => {
+      const prev = s.prevRanks?.[id];
+      const delta = s.i > 0 && prev ? prev - (k + 1) : null;
+      return { r: k + 1, delta, name: s.cfg.names || a.role === 'host' ? s.P[id].name : 'Player ' + id, sc: s.P[id].sc, c: s.P[id].c, w: s.P[id].w, avg: s.P[id].c + s.P[id].w ? +(s.P[id].ms / (s.P[id].c + s.P[id].w) / 1000).toFixed(1) : 0 };
+    });
+    if (s.ph === 'end' || (a.role === 'host' && (s.ph === 'res' || s.ph === 'lb'))) v.board = names(rankedIds.slice(0, a.role === 'host' ? 25 : 10));
     if (a.role === 'host') {
       v.answered = Object.keys(s.A).filter((k) => k.startsWith(s.i + ':')).length; v.pin = true; v.namesOn = s.cfg.names;
       if (rev) v.rows = Object.entries(s.P).map(([id, p]) => { const x = s.A[s.i + ':' + id]; return { name: p.name, mobile: p.m.slice(0, 3) + '•••••' + p.m.slice(-2), o: x?.o ?? null, ok: x?.ok ?? null, ms: x?.ms ?? null, pts: x?.pts ?? 0 }; });
+      if (s.ph === 'end') {
+        const answeredCount = Math.max(1, s.i + 1);
+        v.finalRows = rankedIds.map((id, k) => {
+          const p = s.P[id], u = Math.max(0, answeredCount - p.c - p.w);
+          return { rank: k + 1, name: p.name, mobile: p.m, score: p.sc, correct: p.c, wrong: p.w, unanswered: u, accuracy: Math.round((p.c * 100) / answeredCount), totalTimeSec: +(p.ms / 1000).toFixed(1) };
+        });
+      }
     } else if (a.pid && s.P[a.pid]) {
       const p = s.P[a.pid], x = s.A[s.i + ':' + a.pid];
-      v.me = { name: p.name, sc: p.sc, c: p.c, w: p.w, rank: this.rank().indexOf(a.pid) + 1, answered: !!x };
+      v.me = { name: p.name, sc: p.sc, c: p.c, w: p.w, rank: s.ph === 'end' ? rankedIds.indexOf(a.pid) + 1 : null, answered: !!x };
       if (rev && x) v.me.last = { o: x.o, ok: x.ok, pts: x.pts, ms: x.ms };
     }
     return v;
@@ -102,7 +114,7 @@ export class QuizRoom {
       else if (m.t === 'next' && (s.ph === 'res' || s.ph === 'lb') && s.i < qn - 1) { s.i++; await this.begin(); }
       else if (m.t === 'results' && (s.ph === 'q' || s.ph === 'locked')) { s.ph = 'res'; await this.ctx.storage.deleteAlarm(); }
       else if (m.t === 'board' && s.ph === 'res') s.ph = 'lb';
-      else if (m.t === 'end' && s.ph !== 'lobby') s.ph = 'end';
+      else if (m.t === 'end') { s.ph = 'end'; await this.ctx.storage.deleteAlarm(); }
       else if (m.t === 'names') s.cfg.names = !s.cfg.names;
       else if (m.t === 'export') return ws.send(JSON.stringify({ export: Object.entries(s.P).map(([id, p]) => ({ name: p.name, mobile: p.m, score: p.sc, correct: p.c, wrong: p.w, total_time_s: +(p.ms / 1000).toFixed(1) })) }));
       else return;
@@ -134,7 +146,12 @@ export class QuizRoom {
       for (const h of this.ctx.getWebSockets('host')) h.send(JSON.stringify(this.view({ role: 'host' })));
     }
   }
-  async begin() { this.s.ph = 'q'; this.s.t0 = Date.now(); await this.ctx.storage.setAlarm(this.s.t0 + this.s.cfg.qs[this.s.i].d * 1000); }
-  async alarm() { if (await this.load()) { if (this.s.ph === 'q') { this.s.ph = 'locked'; await this.save(); this.push(); } } }
+  async begin() {
+    this.s.prevRanks = {};
+    if (this.s.i > 0) this.rank().forEach((id, idx) => { this.s.prevRanks[id] = idx + 1; });
+    this.s.ph = 'q'; this.s.t0 = Date.now();
+    await this.ctx.storage.setAlarm(this.s.t0 + this.s.cfg.qs[this.s.i].d * 1000);
+  }
+  async alarm() { if (await this.load()) { if (this.s.ph === 'q') { this.s.ph = 'res'; await this.save(); this.push(); } } }
   webSocketClose(ws) { this.rl.delete(ws); }
 }

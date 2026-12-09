@@ -1,9 +1,26 @@
 // Shared live-quiz rendering + WebSocket / Supabase Realtime helper (no inline scripts: site CSP).
 import { CONFIG, IS_CONFIGURED } from '../config.js';
 import { getClient } from '../supabase.js';
+import qrcode from '../vendor/qrcode.js';
 
 export const L = 'ABCDEF';
 export const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+export function qrSvg(text) {
+  const qr = qrcode(0, 'M');
+  qr.addData(String(text || ''));
+  qr.make();
+  const n = qr.getModuleCount();
+  const m = 2;
+  const sz = n + m * 2;
+  let rects = '';
+  for (let r = 0; r < n; r++) {
+    for (let c = 0; c < n; c++) {
+      if (qr.isDark(r, c)) rects += `<rect x="${c + m}" y="${r + m}" width="1" height="1"/>`;
+    }
+  }
+  return `<svg viewBox="0 0 ${sz} ${sz}" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Join Quiz QR Code">${rects}</svg>`;
+}
 
 const hasExternalWorker = () => Boolean(CONFIG.QUIZ_API && !CONFIG.QUIZ_API.includes('YOUR-NAME'));
 export const quizBase = () => (hasExternalWorker() ? CONFIG.QUIZ_API.replace(/\/$/, '') : location.origin);
@@ -12,13 +29,14 @@ export const quizRoomsUrl = () => quizBase() + '/api/quiz/rooms';
 
 // Create a quiz room: uses external Worker, built-in Node server, or auto-falls back to Supabase Realtime (Cloudflare Pages).
 export async function createQuizRoom(payload, token) {
+  const cleanPayload = { ...payload, qs: (payload.qs || []).slice(0, 20) };
   const r = await fetch(quizCreateUrl(), {
     method: 'POST',
     headers: {
       Authorization: 'Bearer ' + token,
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify(payload),
+    body: JSON.stringify(cleanPayload),
   }).catch(() => null);
 
   const txt = r ? await r.text().catch(() => '') : '';
@@ -86,15 +104,22 @@ function rtPublicView(s, forHost = false) {
     v.q.e = q.e;
   }
   if (rev) v.stats = rtStats(s);
-  if (s.ph === 'lb' || s.ph === 'end') {
-    v.board = rtRank(s).slice(0, 10).map((id, k) => ({
-      r: k + 1,
-      name: s.cfg.names || forHost ? s.P[id].name : 'Player ' + id,
-      sc: s.P[id].sc,
-      c: s.P[id].c,
-      w: s.P[id].w,
-      avg: s.P[id].c + s.P[id].w ? +(s.P[id].ms / (s.P[id].c + s.P[id].w) / 1000).toFixed(1) : 0,
-    }));
+
+  const rankedIds = rtRank(s);
+  if (s.ph === 'end' || (forHost && (s.ph === 'res' || s.ph === 'lb'))) {
+    v.board = rankedIds.slice(0, forHost ? 25 : 10).map((id, k) => {
+      const prev = s.prevRanks?.[id];
+      const delta = s.i > 0 && prev ? prev - (k + 1) : null;
+      return {
+        r: k + 1,
+        delta,
+        name: s.cfg.names || forHost ? s.P[id].name : 'Player ' + id,
+        sc: s.P[id].sc,
+        c: s.P[id].c,
+        w: s.P[id].w,
+        avg: s.P[id].c + s.P[id].w ? +(s.P[id].ms / (s.P[id].c + s.P[id].w) / 1000).toFixed(1) : 0,
+      };
+    });
   }
   if (forHost) {
     v.answered = Object.keys(s.A).filter((k) => k.startsWith(s.i + ':')).length;
@@ -113,11 +138,29 @@ function rtPublicView(s, forHost = false) {
         };
       });
     }
+    if (s.ph === 'end') {
+      const answeredCount = Math.max(1, s.i + 1);
+      v.finalRows = rankedIds.map((id, k) => {
+        const p = s.P[id];
+        const u = Math.max(0, answeredCount - p.c - p.w);
+        return {
+          rank: k + 1,
+          name: p.name,
+          mobile: p.m,
+          score: p.sc,
+          correct: p.c,
+          wrong: p.w,
+          unanswered: u,
+          accuracy: Math.round((p.c * 100) / answeredCount),
+          totalTimeSec: +(p.ms / 1000).toFixed(1),
+        };
+      });
+    }
   }
   return v;
 }
 
-function rtPlayerMe(s, pid) {
+function rtPlayerMe(s, pid, rankedIds) {
   const p = s.P[pid];
   if (!p) return null;
   const rev = s.ph === 'res' || s.ph === 'lb' || s.ph === 'end';
@@ -127,7 +170,8 @@ function rtPlayerMe(s, pid) {
     sc: p.sc,
     c: p.c,
     w: p.w,
-    rank: rtRank(s).indexOf(pid) + 1,
+    // Students only see their rank after the exam finishes
+    rank: s.ph === 'end' ? rankedIds.indexOf(pid) + 1 : null,
     answered: !!x,
   };
   if (rev && x) me.last = { o: x.o, ok: x.ok, pts: x.pts, ms: x.ms };
@@ -138,13 +182,14 @@ function connectRealtimeHost(pin, cfg, onMsg) {
   let ch = null;
   let sb = null;
   let dead = false;
-  const s = { cfg, ph: 'lobby', i: -1, t0: 0, P: {}, A: {}, timer: null };
+  const s = { cfg, ph: 'lobby', i: -1, t0: 0, P: {}, A: {}, prevRanks: {}, timer: null };
 
   const pushAll = () => {
     const pub = rtPublicView(s, false);
+    const rankedIds = rtRank(s);
     const meByCid = {};
     for (const [id, p] of Object.entries(s.P)) {
-      if (p.cid) meByCid[p.cid] = rtPlayerMe(s, id);
+      if (p.cid) meByCid[p.cid] = rtPlayerMe(s, id, rankedIds);
     }
     ch?.send({ type: 'broadcast', event: 'state', payload: { ...pub, meByCid } });
     onMsg(rtPublicView(s, true));
@@ -152,11 +197,15 @@ function connectRealtimeHost(pin, cfg, onMsg) {
 
   const begin = () => {
     clearTimeout(s.timer);
+    s.prevRanks = {};
+    if (s.i > 0) {
+      rtRank(s).forEach((id, idx) => { s.prevRanks[id] = idx + 1; });
+    }
     s.ph = 'q';
     s.t0 = Date.now();
     s.timer = setTimeout(() => {
       if (s.ph === 'q') {
-        s.ph = 'locked';
+        s.ph = 'res';
         pushAll();
       }
     }, s.cfg.qs[s.i].d * 1000);
@@ -199,7 +248,8 @@ function connectRealtimeHost(pin, cfg, onMsg) {
           const id = Object.keys(s.P).find((k) => s.P[k].tok === m.token);
           if (!id) return ch.send({ type: 'broadcast', event: 'p_err_' + cid, payload: { err: 'bad_token' } });
           s.P[id].cid = cid;
-          ch.send({ type: 'broadcast', event: 'p_state_' + cid, payload: { ...rtPublicView(s, false), me: rtPlayerMe(s, id) } });
+          const rankedIds = rtRank(s);
+          ch.send({ type: 'broadcast', event: 'p_state_' + cid, payload: { ...rtPublicView(s, false), me: rtPlayerMe(s, id, rankedIds) } });
           return;
         }
         if (m.t === 'answer' && s.ph === 'q') {
@@ -218,7 +268,8 @@ function connectRealtimeHost(pin, cfg, onMsg) {
           if (ok) p.c++;
           else p.w++;
           p.ms += ms;
-          ch.send({ type: 'broadcast', event: 'p_state_' + cid, payload: { ...rtPublicView(s, false), me: rtPlayerMe(s, id) } });
+          const rankedIds = rtRank(s);
+          ch.send({ type: 'broadcast', event: 'p_state_' + cid, payload: { ...rtPublicView(s, false), me: rtPlayerMe(s, id, rankedIds) } });
           onMsg(rtPublicView(s, true));
         }
       });
@@ -244,7 +295,7 @@ function connectRealtimeHost(pin, cfg, onMsg) {
       else if (m.t === 'next' && (s.ph === 'res' || s.ph === 'lb') && s.i < qn - 1) { s.i++; begin(); }
       else if (m.t === 'results' && (s.ph === 'q' || s.ph === 'locked')) { s.ph = 'res'; clearTimeout(s.timer); }
       else if (m.t === 'board' && s.ph === 'res') s.ph = 'lb';
-      else if (m.t === 'end' && s.ph !== 'lobby') { s.ph = 'end'; clearTimeout(s.timer); }
+      else if (m.t === 'end') { s.ph = 'end'; clearTimeout(s.timer); }
       else if (m.t === 'names') s.cfg.names = !s.cfg.names;
       else if (m.t === 'export') {
         return onMsg({
@@ -385,7 +436,6 @@ export function connect(pin, role, token, onMsg, opts = {}) {
       const handshakeFailed = !openedOnce && !openedThisTry;
       if (handshakeFailed) {
         dead = true;
-        // On static hosts (Cloudflare Pages), automatically fall back to Supabase Realtime
         if (role === 'player' && !hasExternalWorker() && IS_CONFIGURED) {
           rtFallback = connectRealtimePlayer(pin, onMsg);
           return;
@@ -411,19 +461,137 @@ export function connect(pin, role, token, onMsg, opts = {}) {
 
 export const secs = (v, at) => Math.max(0, Math.ceil((v.left - (performance.now() - at)) / 1000));
 
+function deltaBadge(d) {
+  if (d == null) return '';
+  if (d > 0) return `<span class="qz-mv up" title="উপরে উঠেছে">▲ +${d}</span>`;
+  if (d < 0) return `<span class="qz-mv down" title="নিচে নেমেছে">▼ ${Math.abs(d)}</span>`;
+  return '<span class="qz-mv same">•</span>';
+}
+
+function medal(r) {
+  if (r === 1) return '<span class="qz-medal m1">🥇 1</span>';
+  if (r === 2) return '<span class="qz-medal m2">🥈 2</span>';
+  if (r === 3) return '<span class="qz-medal m3">🥉 3</span>';
+  return `<span class="qz-medal">#${r}</span>`;
+}
+
+function decoratedBoardHtml(board, limit = 12) {
+  if (!board?.length) return '<p class="qz-muted">এখনো কোনো স্কোর নেই।</p>';
+  return `<div class="qz-lb-list">${board.slice(0, limit).map((r) => `
+    <div class="qz-lb-row r${r.r}${r.delta > 0 ? ' moved-up' : r.delta < 0 ? ' moved-down' : ''}">
+      <div class="qz-lb-left">
+        ${medal(r.r)}
+        <span class="qz-lb-name">${esc(r.name)}</span>
+        ${deltaBadge(r.delta)}
+      </div>
+      <div class="qz-lb-right">
+        <small>${r.c}✓</small>
+        <b>${r.sc} pts</b>
+      </div>
+    </div>`).join('')}</div>`;
+}
+
+function confettiHtml() {
+  const colors = ['#FFD166', '#4ADE80', '#60A5FA', '#F472B6', '#FB923C', '#A78BFA', '#FBBF24'];
+  return `<div class="qz-confetti" aria-hidden="true">${Array.from({ length: 28 }, (_, i) => {
+    const left = (i * 3.6 + (i % 3) * 1.1).toFixed(1);
+    const delay = ((i * 0.27) % 3.5).toFixed(2);
+    const dur = (3.0 + (i % 5) * 0.45).toFixed(2);
+    const col = colors[i % colors.length];
+    return `<i style="left:${left}%;background:${col};animation-delay:${delay}s;animation-duration:${dur}s"></i>`;
+  }).join('')}</div>`;
+}
+
 export function hostHtml(v, at) {
   if (!v) return '<p>Connecting…</p>';
   const q = v.q;
   const s = v.stats;
   const pc = (x) => (s.n ? Math.round((x * 100) / s.n) : 0);
+
   if (v.ph === 'lobby') {
-    return `<p>Join with PIN</p><div class="qz-pin">${esc(v.pinText || '')}</div><h1>${esc(v.title)}</h1><p>${v.n} players joined</p>`;
+    const joinUrl = v.joinUrl || `${location.origin}/quiz/?pin=${v.pinText || ''}`;
+    return `<div class="qz-lobby">
+      <div class="qz-lobby-info">
+        <p class="qz-eyebrow">Live Exam PIN</p>
+        <div class="qz-pin">${esc(v.pinText || '')}</div>
+        <h1>${esc(v.title)}</h1>
+        <p class="qz-link-line">লিংক: <code>${esc(joinUrl)}</code></p>
+        <div class="qz-join-pill">👥 <b>${v.n}</b> জন শিক্ষার্থী যোগ দিয়েছে</div>
+      </div>
+      <div class="qz-qr-box">
+        <div class="qz-qr-plate">${qrSvg(joinUrl)}</div>
+        <span>QR কোড স্ক্যান করে জয়েন করুন</span>
+      </div>
+    </div>`;
   }
+
   if (v.ph === 'q' || v.ph === 'locked') {
-    return `<p>Question ${v.i + 1} / ${v.total} · ${v.answered ?? 0}/${v.n} answered</p><h1>${esc(q.t)}</h1><div class="qz-bar"><div style="width:${(secs(v, at) / q.d) * 100}%"></div></div><div class="qz-time">${v.ph === 'q' ? secs(v, at) + ' s' : 'Time is up'}</div><div class="qz-opts">${q.o.map((o, k) => `<div class="qz-opt"><b>${L[k]}</b> ${esc(o)}</div>`).join('')}</div>`;
+    const pct = q.d ? Math.max(0, Math.min(100, (secs(v, at) / q.d) * 100)) : 0;
+    return `<div class="qz-q-top">
+        <span>প্রশ্ন ${v.i + 1} / ${v.total}</span>
+        <span class="qz-ans-pill">উত্তর দিয়েছে: <b>${v.answered ?? 0}</b> / ${v.n}</span>
+      </div>
+      <h1>${esc(q.t)}</h1>
+      <div class="qz-bar"><div style="width:${pct}%"></div></div>
+      <div class="qz-time">${v.ph === 'q' ? secs(v, at) + ' সেকেন্ড' : 'সময় শেষ'}</div>
+      <div class="qz-opts">${q.o.map((o, k) => `<div class="qz-opt"><b>${L[k]}</b> <span>${esc(o)}</span></div>`).join('')}</div>`;
   }
+
   if (v.ph === 'res') {
-    return `<p>Question ${v.i + 1} · ${s.n} participants</p><h1>${esc(q.t)}</h1><div class="qz-opts">${q.o.map((o, k) => `<div class="qz-opt ${k === q.a ? 'right' : ''}"><i style="width:${pc(s.cnt[k])}%"></i><span>${L[k]}. ${esc(o)}</span><b>${s.cnt[k]} (${pc(s.cnt[k])}%)</b></div>`).join('')}</div><div class="qz-stat"><div><b>${s.c}</b>Correct ${pc(s.c)}%</div><div><b>${s.w}</b>Incorrect ${pc(s.w)}%</div><div><b>${s.u}</b>Unanswered ${pc(s.u)}%</div></div>${q.e ? `<p>${esc(q.e)}</p>` : ''}`;
+    return `<div class="qz-res-split">
+      <div class="qz-res-left">
+        <p class="qz-eyebrow">প্রশ্ন ${v.i + 1} / ${v.total} · ${s.n} জন অংশগ্রহণকারী</p>
+        <h1>${esc(q.t)}</h1>
+        <div class="qz-opts qz-opts-stack">
+          ${q.o.map((o, k) => `<div class="qz-opt ${k === q.a ? 'right' : ''}">
+            <i style="width:${pc(s.cnt[k])}%"></i>
+            <span><b>${L[k]}.</b> ${esc(o)} ${k === q.a ? '✓' : ''}</span>
+            <b>${s.cnt[k]} (${pc(s.cnt[k])}%)</b>
+          </div>`).join('')}
+        </div>
+        <div class="qz-stat">
+          <div class="st-ok"><b>${pc(s.c)}%</b><span>সঠিক উত্তর (${s.c} জন)</span></div>
+          <div class="st-bad"><b>${pc(s.w)}%</b><span>ভুল উত্তর (${s.w} জন)</span></div>
+          <div class="st-miss"><b>${pc(s.u)}%</b><span>মিস করেছে (${s.u} জন)</span></div>
+        </div>
+        ${q.e ? `<p class="qz-exp">💡 ${esc(q.e)}</p>` : ''}
+      </div>
+      <aside class="qz-res-right">
+        <div class="qz-lb-head">🏆 লাইভ লিডারবোর্ড</div>
+        ${decoratedBoardHtml(v.board, 12)}
+      </aside>
+    </div>`;
   }
-  return `<h1>${v.ph === 'end' ? 'Final leaderboard' : 'Leaderboard'}</h1><table class="qz-lb"><tr><th>#</th><th>Name</th><th>Points</th><th>Correct</th><th>Wrong</th><th>Avg time</th></tr>${(v.board || []).map((r) => `<tr class="m${r.r}"><td>${r.r}</td><td>${esc(r.name)}</td><td>${r.sc}</td><td>${r.c}</td><td>${r.w}</td><td>${r.avg}s</td></tr>`).join('')}</table>`;
+
+  if (v.ph === 'end') {
+    const board = v.board || [];
+    const podiumOrder = [1, 0, 2].filter((idx) => board[idx]);
+    const medalMeta = { 0: { icon: '👑', cls: 'p1', lbl: '1st Place' }, 1: { icon: '🥈', cls: 'p2', lbl: '2nd Place' }, 2: { icon: '🥉', cls: 'p3', lbl: '3rd Place' } };
+    return `<div class="qz-celebrate">
+      ${confettiHtml()}
+      <div class="qz-cel-head">
+        <span class="qz-eyebrow">🎉 চূড়ান্ত ফলাফল ও বিজয়ী উৎসব 🎉</span>
+        <h1>${esc(v.title)}</h1>
+      </div>
+      ${board.length ? `<div class="qz-podium">
+        ${podiumOrder.map((idx) => {
+          const r = board[idx];
+          const meta = medalMeta[idx];
+          return `<div class="qz-pod ${meta.cls}">
+            <div class="qz-pod-ico">${meta.icon}</div>
+            <div class="qz-pod-lbl">${meta.lbl}</div>
+            <div class="qz-pod-name">${esc(r.name)}</div>
+            <div class="qz-pod-score">${r.sc} pts</div>
+            <div class="qz-pod-sub">${r.c}✓ · ${r.w}✗ · ${r.avg}s</div>
+          </div>`;
+        }).join('')}
+      </div>` : '<p class="qz-muted">কোনো শিক্ষার্থী অংশগ্রহণ করেনি।</p>'}
+      ${board.length > 3 ? `<div class="qz-cel-rest">
+        <h3>অন্যান্য অবস্থান</h3>
+        ${decoratedBoardHtml(board.slice(3), 25)}
+      </div>` : ''}
+    </div>`;
+  }
+
+  return `<h1>🏆 Leaderboard</h1>${decoratedBoardHtml(v.board, 15)}`;
 }

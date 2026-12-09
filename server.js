@@ -56,6 +56,7 @@ class QuizRoom {
     this.t0 = 0;
     this.P = {};
     this.A = {};
+    this.prevRanks = {};
     this.timer = null;
     this.clients = new Set();
     this.rl = new Map();
@@ -116,21 +117,27 @@ class QuizRoom {
     }
     if (rev) v.stats = this.stats();
 
+    const rankedIds = this.rank();
     const names = (ids) =>
-      ids.map((id, k) => ({
-        r: k + 1,
-        name: this.cfg.names || client.role === 'host' ? this.P[id].name : 'Player ' + id,
-        sc: this.P[id].sc,
-        c: this.P[id].c,
-        w: this.P[id].w,
-        avg:
-          this.P[id].c + this.P[id].w
-            ? +(this.P[id].ms / (this.P[id].c + this.P[id].w) / 1000).toFixed(1)
-            : 0,
-      }));
+      ids.map((id, k) => {
+        const prev = this.prevRanks[id];
+        const delta = this.i > 0 && prev ? prev - (k + 1) : null;
+        return {
+          r: k + 1,
+          delta,
+          name: this.cfg.names || client.role === 'host' ? this.P[id].name : 'Player ' + id,
+          sc: this.P[id].sc,
+          c: this.P[id].c,
+          w: this.P[id].w,
+          avg:
+            this.P[id].c + this.P[id].w
+              ? +(this.P[id].ms / (this.P[id].c + this.P[id].w) / 1000).toFixed(1)
+              : 0,
+        };
+      });
 
-    if (this.ph === 'lb' || this.ph === 'end') {
-      v.board = names(this.rank().slice(0, 10));
+    if (this.ph === 'end' || (client.role === 'host' && (this.ph === 'res' || this.ph === 'lb'))) {
+      v.board = names(rankedIds.slice(0, client.role === 'host' ? 25 : 10));
     }
 
     if (client.role === 'host') {
@@ -150,6 +157,24 @@ class QuizRoom {
           };
         });
       }
+      if (this.ph === 'end') {
+        const answeredCount = Math.max(1, this.i + 1);
+        v.finalRows = rankedIds.map((id, k) => {
+          const p = this.P[id];
+          const u = Math.max(0, answeredCount - p.c - p.w);
+          return {
+            rank: k + 1,
+            name: p.name,
+            mobile: p.m,
+            score: p.sc,
+            correct: p.c,
+            wrong: p.w,
+            unanswered: u,
+            accuracy: Math.round((p.c * 100) / answeredCount),
+            totalTimeSec: +(p.ms / 1000).toFixed(1),
+          };
+        });
+      }
     } else if (client.pid && this.P[client.pid]) {
       const p = this.P[client.pid];
       const x = this.A[this.i + ':' + client.pid];
@@ -158,7 +183,8 @@ class QuizRoom {
         sc: p.sc,
         c: p.c,
         w: p.w,
-        rank: this.rank().indexOf(client.pid) + 1,
+        // Students only see their rank after the exam finishes
+        rank: this.ph === 'end' ? rankedIds.indexOf(client.pid) + 1 : null,
         answered: !!x,
       };
       if (rev && x) v.me.last = { o: x.o, ok: x.ok, pts: x.pts, ms: x.ms };
@@ -184,12 +210,18 @@ class QuizRoom {
 
   begin() {
     clearTimeout(this.timer);
+    this.prevRanks = {};
+    if (this.i > 0) {
+      this.rank().forEach((id, idx) => {
+        this.prevRanks[id] = idx + 1;
+      });
+    }
     this.ph = 'q';
     this.t0 = Date.now();
     const durationMs = this.cfg.qs[this.i].d * 1000;
     this.timer = setTimeout(() => {
       if (this.ph === 'q') {
-        this.ph = 'locked';
+        this.ph = 'res';
         this.push();
       }
     }, durationMs);
@@ -235,7 +267,7 @@ class QuizRoom {
           this.clearTimer();
         } else if (m.t === 'board' && this.ph === 'res') {
           this.ph = 'lb';
-        } else if (m.t === 'end' && this.ph !== 'lobby') {
+        } else if (m.t === 'end') {
           this.ph = 'end';
           this.clearTimer();
         } else if (m.t === 'names') {
@@ -334,7 +366,7 @@ class QuizRoom {
 function sanitizeQuizConfig(c) {
   if (!c || typeof c !== 'object') return null;
   const title = String(c.title || '').trim().slice(0, 120);
-  if (!title || !Array.isArray(c.qs) || !c.qs.length || c.qs.length > 500) return null;
+  if (!title || !Array.isArray(c.qs) || !c.qs.length || c.qs.length > 20) return null;
   const qs = [];
   for (const q of c.qs) {
     if (!q || typeof q !== 'object') return null;
